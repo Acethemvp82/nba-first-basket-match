@@ -1,13 +1,29 @@
 {
-  "checked_hour_utc": "2026-11-29T19:00:00+00:00",
+  "checked_hour_utc": "2026-11-30T01:00:00+00:00",
   "records": [
+    {
+      "path": "pregame/2026-11-29-401910060-first-points-last15.json",
+      "date": "2026-11-29",
+      "game_id": "401910060",
+      "matchup": "MIN @ SAC",
+      "created_at": "2026-11-30T01:18:36.111330+00:00",
+      "settled": false
+    },
+    {
+      "path": "pregame/2026-11-29-401910059-first-points-last15.json",
+      "date": "2026-11-29",
+      "game_id": "401910059",
+      "matchup": "LAC @ GS",
+      "created_at": "2026-11-30T01:18:36.111330+00:00",
+      "settled": false
+    },
     {
       "path": "pregame/2026-11-29-401910054-first-points-last15.json",
       "date": "2026-11-29",
       "game_id": "401910054",
       "matchup": "MIA @ CLE",
       "created_at": "2026-11-29T19:08:07.068020+00:00",
-      "settled": false
+      "settled": true
     },
     {
       "path": "pregame/2026-11-29-401910052-first-points-last15.json",
@@ -15,7 +31,7 @@
       "game_id": "401910052",
       "matchup": "BOS @ SA",
       "created_at": "2026-11-29T19:08:07.068020+00:00",
-      "settled": false
+      "settled": true
     },
     {
       "path": "pregame/2026-11-29-401910051-first-points-last15.json",
@@ -23,7 +39,7 @@
       "game_id": "401910051",
       "matchup": "LAL @ MEM",
       "created_at": "2026-11-29T19:08:07.068020+00:00",
-      "settled": false
+      "settled": true
     },
     {
       "path": "pregame/2026-11-28-401910047-first-points-last15.json",
