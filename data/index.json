@@ -1,5 +1,5 @@
 {
-  "checked_hour_utc": "2026-12-17T22:00:00+00:00",
+  "checked_hour_utc": "2026-12-18T01:00:00+00:00",
   "records": [
     {
       "path": "pregame/2026-12-17-401910131-first-points-last15.json",
@@ -1074,5 +1074,7 @@
       "settled": true
     }
   ],
-  "errors": []
+  "errors": [
+    "401910132: ValueError: Incomplete projected lineup"
+  ]
 }
