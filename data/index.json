@@ -1,5 +1,5 @@
 {
-  "checked_hour_utc": "2026-12-27T01:00:00+00:00",
+  "checked_hour_utc": "2026-12-27T07:00:00+00:00",
   "records": [
     {
       "path": "pregame/2026-12-26-401910194-first-points-last15.json",
@@ -7,7 +7,7 @@
       "game_id": "401910194",
       "matchup": "MEM @ LAC",
       "created_at": "2026-12-27T01:43:04.165666+00:00",
-      "settled": false
+      "settled": true
     },
     {
       "path": "pregame/2026-12-26-401910191-first-points-last15.json",
@@ -15,7 +15,7 @@
       "game_id": "401910191",
       "matchup": "TOR @ ORL",
       "created_at": "2026-12-26T22:20:03.378238+00:00",
-      "settled": false
+      "settled": true
     },
     {
       "path": "pregame/2026-12-26-401910190-first-points-last15.json",
