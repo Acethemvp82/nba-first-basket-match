@@ -1,6 +1,30 @@
 {
-  "checked_hour_utc": "2026-12-29T19:00:00+00:00",
+  "checked_hour_utc": "2026-12-30T00:00:00+00:00",
   "records": [
+    {
+      "path": "pregame/2026-12-29-401910216-first-points-last15.json",
+      "date": "2026-12-29",
+      "game_id": "401910216",
+      "matchup": "MIL @ OKC",
+      "created_at": "2026-12-30T00:37:36.775360+00:00",
+      "settled": false
+    },
+    {
+      "path": "pregame/2026-12-29-401910215-first-points-last15.json",
+      "date": "2026-12-29",
+      "game_id": "401910215",
+      "matchup": "SA @ MEM",
+      "created_at": "2026-12-30T00:37:36.775360+00:00",
+      "settled": false
+    },
+    {
+      "path": "pregame/2026-12-29-401910214-first-points-last15.json",
+      "date": "2026-12-29",
+      "game_id": "401910214",
+      "matchup": "MIA @ DAL",
+      "created_at": "2026-12-30T00:37:36.775360+00:00",
+      "settled": false
+    },
     {
       "path": "pregame/2026-12-27-401910203-first-points-last15.json",
       "date": "2026-12-27",
