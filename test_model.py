@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 from datetime import datetime, timezone
-from model import parse_game, forecast, prior_events, implied, opening_context, shot_adjustment, position_profile, basket_adjustment, rank_reason, select_shortlist, source_starters, shot_type, tip_conversion, jumper_records, shot_style, position_summary
+from model import utc, parse_game, forecast, prior_events, implied, opening_context, shot_adjustment, position_profile, basket_adjustment, rank_reason, select_shortlist, source_starters, shot_type, tip_conversion, jumper_records, shot_style, position_summary
 
 def fixture():
     def play(seq,team,pid,made,points,typ='shot'):
@@ -170,3 +170,82 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):implied(50)
 
 if __name__=='__main__':unittest.main()
+
+
+class AvailabilityTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import timedelta
+        self.now=datetime.now(timezone.utc)
+        self.event={'id':'g','date':(self.now+timedelta(hours=1)).isoformat()}
+        self.roster={'athletes':[{'id':'A'+str(i),'displayName':'Player '+str(i),'position':{'abbreviation':'G'}}
+                                  for i in range(1,7)]}
+        self.feed={'timestamp':self.now.isoformat(),'injuries':[]}
+        self.summary=fixture();self.summary['header']['competitions'][0].update(
+            {'id':'g','date':self.event['date'],'status':{'type':{'state':'pre'}}})
+        self.games=[parse_game(fixture())]
+        old=deepcopy(self.games[0]);old['starters']['A']={'A2','A3','A4','A5','A6'}
+        self.games.append(old)
+
+    def select(self):
+        from model import available_lineup
+        return available_lineup(self.event,'A',self.games,self.summary,self.roster,self.feed,self.now)
+
+    def test_out_link_identity_and_supported_replacement(self):
+        self.feed['injuries']=[{'id':'A','injuries':[{'id':'999','status':'Out','athlete':{
+            'links':[{'href':'https://www.espn.com/nba/player/_/id/A1/player'}]}}]}]
+        # Use numeric athlete IDs as in ESPN, keeping injury ID unrelated.
+        self.roster['athletes'][0]['id']='123'
+        for g in self.games:
+            if 'A1' in g['starters']['A']:g['starters']['A'].remove('A1');g['starters']['A'].add('123')
+        self.feed['injuries'][0]['injuries'][0]['athlete']['links'][0]['href']='https://www.espn.com/nba/player/_/id/123/player'
+        roster,confirmed,players=self.select()
+        self.assertEqual(roster['123']['Availability'],'Out')
+        self.assertNotIn('123',players);self.assertIn('A6',players)
+        self.assertFalse(confirmed);self.assertEqual(len(players),5)
+
+    def test_roster_out_and_doubtful_override_explicit_starter(self):
+        self.roster['athletes'][0]['injuries']=[{'status':'Out'}]
+        roster,confirmed,players=self.select()
+        self.assertFalse(confirmed);self.assertNotIn('A1',players)
+        self.roster['athletes'][0]['injuries']=[{'status':'Doubtful'}]
+        self.assertNotIn('A1',self.select()[2])
+        self.roster['athletes'][0]['injuries']=[{'status':'Suspension'}]
+        self.assertNotIn('A1',self.select()[2])
+
+    def test_questionable_is_flagged_and_not_shortlisted(self):
+        from model import select_shortlist
+        self.feed['injuries']=[{'id':'A','injuries':[{'athlete':{'id':'A1'},'status':'Day-To-Day',
+                                                   'details':{'fantasyStatus':{'description':'GTD'}}}]}]
+        roster,confirmed,players=self.select()
+        self.assertIn('A1',players)
+        self.assertEqual(roster['A1']['Availability'],'Day-to-day')
+        r=ModelTests().shortlist_row()
+        r['Availability']=roster['A1']['Availability']
+        self.assertEqual(select_shortlist([r],utc('2026-10-30T20:00Z')),[])
+
+    def test_newer_report_and_wrong_team_scope(self):
+        from datetime import timedelta
+        self.roster['athletes'][0]['injuries']=[{'status':'Out','date':(self.now-timedelta(days=3)).isoformat()}]
+        self.feed['injuries']=[{'id':'A','injuries':[{'athlete':{'id':'A1'},'status':'Available',
+                                                   'date':self.now.isoformat()}]}]
+        self.assertEqual(self.select()[0]['A1']['Availability'],'No injury listed')
+        self.roster['athletes'][0]['injuries']=[]
+        self.feed['injuries'][0]['id']='B'
+        self.feed['injuries'][0]['injuries'][0]['status']='Out'
+        self.assertEqual(self.select()[0]['A1']['Availability'],'No injury listed')
+
+    def test_feed_failure_or_stale_is_not_clearance(self):
+        from datetime import timedelta
+        self.feed={}
+        with self.assertRaises(ValueError):self.select()
+        self.feed={'timestamp':(self.now-timedelta(hours=1)).isoformat(),'injuries':[]}
+        with self.assertRaises(ValueError):self.select()
+
+    def test_active_false_is_not_an_injury_and_no_bench_guess(self):
+        for block in self.summary['boxscore']['players']:
+            for group in block['statistics']:
+                for a in group['athletes']:a['active']=False
+        self.assertEqual(len(self.select()[1]),5)
+        self.games=self.games[:1]
+        self.roster['athletes'][0]['injuries']=[{'status':'Out'}]
+        self.assertEqual(len(self.select()[2]),4)

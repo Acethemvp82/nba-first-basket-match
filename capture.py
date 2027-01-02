@@ -7,7 +7,7 @@ import gzip
 import json
 import os
 from hashlib import sha256
-from model import fetch, utc, competitors, team_id, prior_events, parse_game, forecast, source_starters, select_shortlist
+from model import fetch, utc, competitors, team_id, prior_events, parse_game, forecast, source_starters, select_shortlist, available_lineup, add_availability
 from archive import snapshot, keep_pregame, settle
 
 ROOT=Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ class Client:
         return d
 
 def game_rows(e,year,client):
-    hist={};meta={};selected={};flags=[]
+    hist={};meta={};selected={};flags=[];rosters={}
     for c in competitors(e):
         tid=team_id(c)
         schedule=client.get(f'teams/{tid}/schedule?season={year}&seasontype=2')
@@ -42,7 +42,7 @@ def game_rows(e,year,client):
         if not games:raise ValueError('Missing historical PBP')
         hist[tid]=games
         rd=client.get(f'teams/{tid}/roster')
-        meta[tid]={str(a['id']):{'name':a['displayName'],'position':a.get('position',{}).get('abbreviation','?')} for a in rd.get('athletes',[])}
+        rosters[tid]=rd
 
     # Check starter flags after the slower historical and roster requests.
     # A failure leaves the projected forecast available with no check timestamp.
@@ -56,13 +56,15 @@ def game_rows(e,year,client):
     state=comp.get('status',{}).get('type',{}).get('state')
     if datetime.now(timezone.utc)>=utc(e['date']) or state in ('in','post'):
         return [],{}
+    injuries=client.get('injuries')
+    injury_checked=datetime.now(timezone.utc)
     for tid,games in hist.items():
-        confirmed=source_starters(current,e['id'],tid,meta[tid],e['date'])
-        selected[tid]=confirmed or sorted(p for p in games[0]['starters'][tid] if p in meta[tid])
+        meta[tid],confirmed,selected[tid]=available_lineup(e,tid,games,current,rosters[tid],injuries,injury_checked)
         if len(selected[tid])!=5:raise ValueError('Incomplete projected lineup')
         flags.append(bool(confirmed))
 
     rows,residual=forecast(hist,selected,meta)
+    add_availability(rows,meta)
     abbr={team_id(c):c['team']['abbreviation'] for c in competitors(e)}
     for r in rows:
         r.update({'Game ID':str(e['id']),'Matchup':e['shortName'],'Team':abbr[r['Team ID']],
@@ -144,5 +146,6 @@ def run():
     if errors:print('\n'.join(errors))
 
 if __name__=='__main__':run()
+
 
 

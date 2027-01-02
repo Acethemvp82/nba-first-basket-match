@@ -19,11 +19,12 @@ class AppTest(unittest.TestCase):
         data=fixture();data['header']['competitions'][0]['date']=past['date']
         extra=deepcopy(data['plays'][2]);extra['sequenceNumber']='2';extra['participants'][0]['athlete']['id']='A1'
         data['plays'].append(extra)
-        lineup_state={'ready':False}
+        lineup_state={'ready':False,'injuries':[]}
         def refresh(at):
             next(b for b in at.button if b.label=='Refresh data').click().run()
             return at
         def fake(path):
+            if path=='injuries':return {'timestamp':datetime.now(ZoneInfo('America/New_York')).isoformat(),'injuries':lineup_state['injuries']}
             if path.startswith('scoreboard'):return {'events':[future,future_two],'season':{'year':2027}}
             if '/schedule?' in path:return {'events':[{**past,'id':f'g{i}','date':(now-timedelta(days=i+1)).isoformat()} for i in range(5)]}
             if path in ['summary?event=future','summary?event=future2']:
@@ -110,8 +111,26 @@ class AppTest(unittest.TestCase):
             next(x for x in at.multiselect if x.label=='Simulator matchups').set_value([]).run()
             self.assertFalse(at.exception)
             self.assertFalse(any('Simulated first baskets' in d.value.columns for d in at.dataframe))
+            # One OUT historical starter with no supported replacement withholds the
+            # matchup in both board and simulator, even with stale starter flags.
+            lineup_state['ready']=True
+            lineup_state['injuries']=[{'id':'A','injuries':[{'athlete':{'id':'A1'},'status':'Out'}]}]
+            refresh(at)
+            self.assertFalse(at.exception)
+            self.assertFalse(any(m.label=='Players ranked' for m in at.metric))
+            next(x for x in at.multiselect if x.label=='Simulator matchups').set_value(['future']).run()
+            self.assertFalse(at.exception)
+            self.assertFalse(any('Simulated first baskets' in d.value.columns for d in at.dataframe))
+            lineup_state['injuries']=[{'id':'A','injuries':[{'athlete':{'id':'A1'},'status':'Questionable'}]}]
+            refresh(at)
+            self.assertFalse(at.exception)
+            board=next(d.value for d in at.dataframe if 'First Basket %' in d.value.columns)
+            self.assertEqual(board.loc[board.Player=='A1','Availability'].iloc[0],'Questionable')
+            self.assertFalse(any('Pick' in d.value.columns for d in at.dataframe))
+
 
 if __name__=='__main__':unittest.main()
+
 
 
 

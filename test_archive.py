@@ -102,3 +102,15 @@ class WindowComparisonTests(unittest.TestCase):
         self.assertAlmostEqual(compare[0]['Brier score'],1.125)
         result['window_forecasts'].pop('10')
         self.assertEqual(window_comparison([result],'Projected'),[])
+
+
+class AvailabilityArchiveTests(unittest.TestCase):
+    def test_new_out_status_invalidates_old_confirmed_preference(self):
+        now=datetime(2027,1,1,20,tzinfo=timezone.utc)
+        row={'Game ID':'g','Team ID':'A','Player ID':'A1','Tip UTC':'2027-01-01T23:00Z','Lineup':'Source confirmed'}
+        previous=snapshot([row],'First points',now)
+        candidate=snapshot([{**row,'Player ID':'A6','Lineup':'Projected','Unavailable player IDs':['A1']}],
+                           'First points',now+timedelta(minutes=1))
+        kept=keep_pregame(previous,candidate,now+timedelta(minutes=1),prefer_confirmed=True)
+        self.assertEqual(kept,candidate)
+        self.assertEqual(previous['rows'][0]['Player ID'],'A1')

@@ -8,11 +8,11 @@ import streamlit as st
 import importlib
 import model as _model
 # Streamlit can retain an already-imported module during a source update.
-if getattr(_model, 'VERSION', None) != '1.6.0':
+if getattr(_model, 'VERSION', None) != '1.7.0':
     importlib.reload(_model)
-from model import fetch, competitors, team_id, utc, prior_events, parse_game, forecast, implied, VERSION, opening_context, select_shortlist, SHORTLIST_RULES, source_starters, tip_conversion, jumper_records, shot_style, position_summary, simulate_first_basket
+from model import fetch, competitors, team_id, utc, prior_events, parse_game, forecast, implied, VERSION, opening_context, select_shortlist, SHORTLIST_RULES, source_starters, tip_conversion, jumper_records, shot_style, position_summary, simulate_first_basket, available_lineup, add_availability, BLOCKED_AVAILABILITY
 import archive as _archive
-if not hasattr(_archive, 'window_comparison'):
+if not hasattr(_archive, 'window_comparison') or getattr(_archive,'VERSION',None)!=VERSION:
     importlib.reload(_archive)
 from archive import snapshot as make_snapshot, keep_pregame, settle, tracking_summary, live_first_basket, window_comparison
 
@@ -89,14 +89,24 @@ def load_matchup_history(events,year,n,prior,market):
             except Exception as ex:loaded[jobs[future]]=([],[str(ex)])
     return loaded
 
+@st.cache_data(ttl=60, show_spinner=False)
+def current_injuries():
+    return fetch('injuries')
+
+@st.cache_data(ttl=60, show_spinner=False)
+def current_roster(tid):
+    return fetch(f'teams/{tid}/roster')
+
 def resolve_lineup(event,tid,games,summary):
-    data=live(f'teams/{tid}/roster')
-    roster={str(a['id']):{'name':a['displayName'],'position':a.get('position',{}).get('abbreviation','?')}
-            for a in data.get('athletes',[])}
-    if not roster:raise ValueError('Current roster unavailable')
-    confirmed=source_starters(summary,event['id'],tid,roster,event['date'])
-    projected=sorted((p for p in games[0]['starters'][tid] if p in roster),key=lambda p:roster[p]['name'])
-    return roster,confirmed,confirmed or projected
+    return available_lineup(event,tid,games,summary,current_roster(tid),
+                            current_injuries(),datetime.now(ET))
+
+def show_availability(roster):
+    excluded=[f"{r['name']} ({r['Availability']})" for r in roster.values()
+              if r['Availability'] in BLOCKED_AVAILABILITY]
+    if excluded:st.caption('Excluded: '+', '.join(excluded))
+    st.caption('Injuries checked automatically. Questionable/day-to-day players remain flagged and cannot enter the shortlist.')
+
 
 def add_matchup_labels(rows,event,market,confirmed,checked_at):
     teams={team_id(c):c['team']['abbreviation'] for c in competitors(event)}
@@ -154,8 +164,9 @@ def render_simulator(pregame,date,year,n,prior,market):
                 st.warning('Five starters are not yet available for both teams.')
                 continue
             rows,_=forecast(hist,starters,metadata)
+            add_availability(rows,metadata)
         except Exception:
-            st.warning('Current data is incomplete; simulation unavailable for this matchup.')
+            st.warning('Roster or injury data is unavailable, stale, or incomplete; simulation withheld.')
             continue
         if datetime.now(ET)>=utc(e['date']):
             st.info('Scheduled tip reached. Check Results tracker for this game.')
@@ -165,7 +176,10 @@ def render_simulator(pregame,date,year,n,prior,market):
         label_priority(frame)
         seed=f'first-basket:{gid}'
         sim=pd.DataFrame(simulate_first_basket(frame.to_dict('records'),trials=trials,seed=seed))
+        sim['Availability']=[next((r['Availability'] for r in rows if r['Player']==name and r['Team']==team),'—')
+                             for name,team in zip(sim['Player'],sim['Team'])]
         lineup=rows[0]['Lineup']
+        for roster in metadata.values():show_availability(roster)
         st.caption(f'{market} • {trials:,} simulated games • {lineup} starters')
         st.dataframe(sim.style.apply(priority_colors,axis=1).format({'Model %':'{:.1f}','Simulated %':'{:.1f}'}),hide_index=True,width='stretch')
         simulations.append(sim.assign(**{'Game ID':gid,'Matchup':e['shortName'],'Basis':market,'Simulations':trials,'Seed':seed,'Lineup':lineup}))
@@ -246,7 +260,7 @@ def render_model():
                                 roster,confirmed,players=resolve_lineup(e,tid,games,current_summary)
                             except Exception as ex:
                                 issues.append(f'Roster {tid}: {ex}')
-                                col.error('Current roster unavailable; matchup withheld.'); continue
+                                col.error('Current roster or injury report unavailable or stale; matchup withheld.'); continue
                             metadata[tid]=roster
                             selected[tid]=players
                             confirms.append(bool(confirmed))
@@ -255,15 +269,17 @@ def render_model():
                                 st.caption(f"{len(games)} valid games • latest {utc(latest['date']).astimezone(ET):%b %d, %Y}.")
                                 if confirmed: st.success('Source confirmed — ESPN game feed')
                                 else: st.info('Projected — awaiting source confirmation')
-                                st.write(' · '.join(roster[p]['name'] for p in selected[tid]) or 'No projected lineup available')
+                                st.write(' · '.join(f"{roster[p]['name']} ({roster[p]['Availability']})" for p in selected[tid]) or 'No projected lineup available')
+                                show_availability(roster)
                                 if checked_at: st.caption(f"ESPN checked {utc(checked_at).astimezone(ET):%I:%M:%S %p ET}")
-                                st.caption('Starter status updates automatically while this page is open. Projected names come from the latest sampled game, not a confirmed lineup.')
+                                st.caption('Starter status updates automatically while this page is open. Projections use the most recent available historical starters, not a confirmed lineup.')
                     if len(metadata)!=2 or any(len(selected.get(team_id(c),[]))!=5 for c in cs):
                         st.warning('Five starters are not yet available for both teams. Waiting for lineup data.');continue
                     # Cached input can be open across tip: never export a prediction after tip.
                     if datetime.now(ET) >= utc(e['date']):
                         st.info('Scheduled tip reached; pregame board withheld.'); continue
                     rows,res=forecast(hist,selected,metadata)
+                    add_availability(rows,metadata)
                     abbreviations={team_id(c):c['team']['abbreviation'] for c in cs}
                     with st.expander('Opening matchup — tip-off, first shots and first baskets'):
                         context=opening_context(hist)
@@ -354,7 +370,7 @@ def render_model():
                             game=shown[shown['Game ID']==event['id']]
                             if game.empty:continue
                             st.markdown(f"**{event['shortName']}**")
-                            simple=game[['Game Rank','Player','Team','Game first %','Lineup','Research tier']].rename(
+                            simple=game[['Game Rank','Player','Team','Game first %','Lineup','Availability','Research tier']].rename(
                                 columns={'Game first %':'First Basket %','Lineup':'Lineup Status'})
                             st.dataframe(simple.style.apply(priority_colors,axis=1).format({'First Basket %':'{:.1f}'}),
                                          column_config={'Research tier':None},hide_index=True,width='stretch')
@@ -362,7 +378,7 @@ def render_model():
                         with st.expander('Why this rank? — shot data, samples and full ranks'):
                             cols=['Matchup','Game Rank','Overall Rank','Team Rank','Player','Team','Position','Game first %',
                                   'Team first %','Research tier','Why ranked','Shot matchup','Opening shot %',
-                                  'Early FG %','Early FGA','Team first hits','Starts','Sample','Lineup']
+                                  'Early FG %','Early FGA','Team first hits','Starts','Sample','Lineup','Availability','Availability checked at']
                             st.dataframe(shown[cols].style.apply(priority_colors,axis=1).format(
                                 {x:'{:.1f}' for x in ['Game first %','Team first %','Opening shot %','Early FG %']},
                                 na_rep='—'),hide_index=True,width='stretch')
@@ -500,7 +516,7 @@ def render_model():
         if upload and st.button('Check final results'):
             try:
                 snap=json.load(upload)
-                if snap.get('version') not in ['1.0.0','1.1.0','1.2.0','1.3.0','1.4.0','1.5.0',VERSION] or snap.get('basis') not in ['Field goal','First points']: raise ValueError('Unsupported snapshot')
+                if snap.get('version') not in ['1.0.0','1.1.0','1.2.0','1.3.0','1.4.0','1.5.0','1.6.0',VERSION] or snap.get('basis') not in ['Field goal','First points']: raise ValueError('Unsupported snapshot')
                 saved_at=utc(snap['created_at']); saved=snap['rows']; result=[]
                 if not saved: raise ValueError('Empty snapshot')
                 for gid in dict.fromkeys(str(r['Game ID']) for r in saved):
@@ -560,9 +576,9 @@ These are starting assumptions, not fitted or calibrated coefficients. First-poi
 ### Data and limitations
 Only completed regular-season games strictly before the target tip are sampled. No preseason or playoff games are mixed in. Previous-season data is optional and can contain stale roles. Skipped or incomplete PBP is reported; it is never replaced with made-up stats. Missing teams withhold the matchup.
 
-Current rosters and current-game starter flags come from ESPN. The app checks that starter flags belong to this exact pregame event and scheduled tip, with five distinct players matching the current roster and none marked did-not-play. There is no manual verification step. Until those records are published, the full board uses latest-game starters as clearly marked projections; projected matchups cannot enter the shortlist. Automatic starter confirmation is not a separate injury-model adjustment. ESPN may report grouped G/F positions; this app does not invent PG/SG/SF/PF labels.
+Current rosters and current-game starter flags come from ESPN. The app checks that starter flags belong to this exact pregame event and scheduled tip, with five distinct players matching the current roster and none marked did-not-play. There is no manual verification step. Until those records are published, the full board uses latest-game starters as clearly marked projections; projected matchups cannot enter the shortlist. Current ESPN league, roster and exact-game injury statuses are matched by athlete ID. Out, doubtful, inactive and suspended players are excluded, including from projections. Questionable and day-to-day players are flagged and excluded from shortlist eligibility. If five supported starters cannot be projected or the injury report is unavailable/stale, the matchup is withheld. Injury and roster data refresh every 60 seconds while open. These checks depend on source updates; no absence-driven scoring boost is invented. ESPN may report grouped G/F positions; this app does not invent PG/SG/SF/PF labels.
 
-No confirmed jumper lineup, automatic injury adjustment, sportsbook odds feed, general defense-versus-position score, or backtested profitability is included. First-shot and first-basket allowance are opening tendencies, not general defensive ratings. Repeated saved pregame forecasts and settled results are needed before assessing calibration. A high rank is a relative research signal and does not mean a likely winning bet. Version 1.0–1.3 pregame snapshots remain supported by the tracker.
+No confirmed jumper lineup, absence-driven usage adjustment, sportsbook odds feed, general defense-versus-position score, or backtested profitability is included. First-shot and first-basket allowance are opening tendencies, not general defensive ratings. Repeated saved pregame forecasts and settled results are needed before assessing calibration. A high rank is a relative research signal and does not mean a likely winning bet. Version 1.0–1.3 pregame snapshots remain supported by the tracker.
 
 ### Sources
 [ESPN NBA](https://www.espn.com/nba/) supplies the public scoreboard, team schedule, roster, boxscore and play-by-play endpoints. These endpoints are unofficial, can change, and carry no uptime guarantee. This model is independent of ESPN and the NBA.
@@ -570,6 +586,7 @@ No confirmed jumper lineup, automatic injury adjustment, sportsbook odds feed, g
 
 
 render_model()
+
 
 
 

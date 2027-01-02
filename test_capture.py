@@ -19,6 +19,7 @@ class CaptureTests(unittest.TestCase):
         extra=deepcopy(historical['plays'][2]);extra['sequenceNumber']='2';extra['participants'][0]['athlete']['id']='A1'
         historical['plays'].append(extra)
         def get(path):
+            if path=='injuries':return {'timestamp':datetime.now(timezone.utc).isoformat(),'injuries':[]}
             calls.append(path)
             if path.startswith('scoreboard'):
                 return {'events':[] if state['final'] else [event],'season':{'year':2027}}
@@ -81,4 +82,5 @@ class CaptureTests(unittest.TestCase):
                 self.assertTrue(json.loads((data/'index.json').read_text())['records'][0]['settled'])
 
 if __name__=='__main__':unittest.main()
+
 

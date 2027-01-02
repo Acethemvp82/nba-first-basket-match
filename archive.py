@@ -19,8 +19,11 @@ def keep_pregame(previous, candidate, now, *, prefer_confirmed=False):
         if previous and ('settled_rows' in previous or created<=utc(previous['created_at'])):return previous
         if prefer_confirmed and previous:
             old=previous['rows'][0]
+            newly_unavailable={(str(r['Team ID']),str(p)) for r in rows for p in r.get('Unavailable player IDs',[])}
+            invalidated=any((str(r['Team ID']),str(r['Player ID'])) in newly_unavailable for r in previous['rows'])
             if (utc(old['Tip UTC'])==utc(rows[0]['Tip UTC'])
-                    and old.get('Lineup')=='Source confirmed' and rows[0].get('Lineup')!='Source confirmed'):
+                    and old.get('Lineup')=='Source confirmed' and rows[0].get('Lineup')!='Source confirmed'
+                    and not invalidated):
                 return previous
     except (KeyError,TypeError,ValueError):return previous
     return deepcopy(candidate)
@@ -141,3 +144,4 @@ def window_comparison(records, lineup):
     return [{'Window':f'Last {w}','Games':n,'Top pick hits':f'{top} / {n}',
              'Top 3 hits':f'{top3} / {n}','Brier score':brier/n}
             for w,(top,top3,brier) in totals.items()] if n else []
+

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 
 BASE = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/'
-VERSION = '1.6.0'
+VERSION = '1.7.0'
 
 def shot_type(play):
     if not is_fg(play): return None
@@ -57,6 +57,109 @@ def position_summary(profile):
     if len(leaders)!=1:return 'No clear position advantage — tied counts'
     return f"Most observed: {leaders[0]} ({best}/{profile['n']}); descriptive, not a proven edge"
 
+BLOCKED_AVAILABILITY = {'Out','Doubtful','Inactive','Suspended'}
+UNCERTAIN_AVAILABILITY = {'Questionable','Day-to-day','Injury status unclear'}
+
+def injury_status(entry):
+    """Use structured source fields only; an injury event ID is not a player ID."""
+    def norm(value):
+        if isinstance(value,dict):value=value.get('description') or value.get('abbreviation') or value.get('name','')
+        return str(value or '').strip().lower().replace('_',' ').replace('-',' ')
+    values=[norm(entry.get('status')),norm(entry.get('type',{}).get('description')),
+            norm(entry.get('details',{}).get('fantasyStatus'))]
+    aliases={'out':'Out','out for season':'Out','o':'Out','injured reserve':'Out',
+             'doubtful':'Doubtful','d':'Doubtful','suspension':'Suspended','suspended':'Suspended',
+             'inactive':'Inactive','questionable':'Questionable','q':'Questionable',
+             'day to day':'Day-to-day','gtd':'Day-to-day','dd':'Day-to-day',
+             'probable':'Probable','available':'No injury listed','healthy':'No injury listed'}
+    statuses=[aliases[v] for v in values if v in aliases]
+    severity={'Out':8,'Suspended':8,'Inactive':8,'Doubtful':7,'Questionable':5,'Day-to-day':4,
+              'Injury status unclear':3,'Probable':1,'No injury listed':0}
+    return max(statuses,key=severity.get) if statuses else 'Injury status unclear'
+
+def availability_roster(roster_data,injury_data,summary,event,tid,checked_at):
+    """Combine current roster, league report and exact-event injuries by athlete ID."""
+    import re
+    from urllib.parse import urlparse
+    if not isinstance(injury_data.get('injuries'),list):
+        raise ValueError('Current injury report unavailable')
+    try:
+        age=(checked_at-utc(injury_data['timestamp'])).total_seconds()
+        if not -300 <= age <= 1800:raise ValueError('Current injury report is stale')
+    except (KeyError,TypeError):
+        raise ValueError('Current injury report has no valid timestamp')
+    roster={str(a['id']):{'name':a['displayName'],
+                          'position':a.get('position',{}).get('abbreviation','?'),
+                          'Availability':'No injury listed','Availability checked at':checked_at.isoformat()}
+            for a in roster_data.get('athletes',[])}
+    if not roster:raise ValueError('Current roster unavailable')
+    reports={p:[] for p in roster}
+    def add(pid,entry):
+        if pid not in roster:return
+        try:stamp=utc(entry['date']) if entry.get('date') else checked_at
+        except (TypeError,ValueError):stamp=checked_at
+        if stamp>checked_at:return
+        reports[pid].append((stamp,injury_status(entry)))
+    def player_id(a):
+        pid=str(a.get('id',''))
+        if pid in roster:return pid
+        for link in a.get('links',[]):
+            parsed=urlparse(link.get('href',''))
+            match=re.search(r'/nba/player/(?:[^/]+/)?_/id/(-?\d+)(?:/|$)',parsed.path)
+            # Normal ESPN playercard URLs are /nba/player/_/id/<athlete ID>.
+            if match and parsed.hostname in ('www.espn.com','espn.com') and match[1] in roster:return match[1]
+        name=a.get('displayName')
+        matches=[p for p,r in roster.items() if name and r['name']==name]
+        return matches[0] if len(matches)==1 else ''
+    for athlete in roster_data.get('athletes',[]):
+        pid=str(athlete['id'])
+        for entry in athlete.get('injuries',[]):add(pid,entry)
+        state=athlete.get('status',{}).get('type','').lower()
+        if state in ('inactive','suspended','injured-reserve'):
+            add(pid,{'status':state})
+    for block in injury_data['injuries']:
+        if str(block.get('id'))==str(tid):
+            for entry in block.get('injuries',[]):add(player_id(entry.get('athlete',{})),entry)
+    comps=summary.get('header',{}).get('competitions',[])
+    exact=False
+    try:exact=(len(comps)==1 and str(comps[0].get('id'))==str(event['id'])
+               and utc(comps[0]['date'])==utc(event['date']))
+    except (KeyError,TypeError,ValueError):pass
+    if exact:
+        for block in summary.get('injuries',[]):
+            if str(block.get('team',{}).get('id'))==str(tid):
+                for entry in block.get('injuries',[]):add(player_id(entry.get('athlete',{})),entry)
+        for block in summary.get('boxscore',{}).get('players',[]):
+            if str(block.get('team',{}).get('id'))!=str(tid):continue
+            for group in block.get('statistics',[]):
+                for a in group.get('athletes',[]):
+                    if a.get('didNotPlay') is True:add(str(a.get('athlete',{}).get('id','')),{'status':'Inactive'})
+    severity={'Out':8,'Suspended':8,'Inactive':8,'Doubtful':7,'Questionable':5,'Day-to-day':4,
+              'Injury status unclear':3,'Probable':1,'No injury listed':0}
+    for pid,entries in reports.items():
+        if entries:roster[pid]['Availability']=max(entries,key=lambda v:(v[0],severity[v[1]]))[1]
+    return roster
+
+def available_lineup(event,tid,games,summary,roster_data,injury_data,checked_at):
+    roster=availability_roster(roster_data,injury_data,summary,event,tid,checked_at)
+    confirmed=source_starters(summary,event['id'],tid,roster,event['date'])
+    candidates=[]
+    # Prefer the most recent historical starters; only use actual prior starters
+    # for replacements, never arbitrary roster names.
+    for game in games:
+        for pid in sorted(game['starters'].get(tid,[]),key=lambda p:roster.get(p,{}).get('name',p)):
+            if pid in roster and pid not in candidates and roster[pid]['Availability'] not in BLOCKED_AVAILABILITY:
+                candidates.append(pid)
+    return roster,confirmed,confirmed or candidates[:5]
+
+def add_availability(rows,metadata):
+    for row in rows:
+        meta=metadata[row['Team ID']][row['Player ID']]
+        row['Availability']=meta.get('Availability','Injury status unclear')
+        row['Availability checked at']=meta.get('Availability checked at')
+        row['Unavailable player IDs']=[pid for pid,r in metadata[row['Team ID']].items()
+                                       if r.get('Availability') in BLOCKED_AVAILABILITY]
+
 def source_starters(summary, event_id, tid, roster, tip):
     """Accept five explicit starter flags for this exact pregame event only."""
     comps=summary.get('header',{}).get('competitions',[])
@@ -73,6 +176,7 @@ def source_starters(summary, event_id, tid, roster, tip):
     ids=[str(a.get('athlete',{}).get('id','')) for a in records]
     if len(ids)!=5 or len(set(ids))!=5 or any(p not in roster for p in ids):return []
     if any(a.get('didNotPlay') is True for a in records):return []
+    if any(roster[p].get('Availability') in BLOCKED_AVAILABILITY for p in ids):return []
     return ids
 
 SHORTLIST_RULES = {'min_team_games':5,'min_starts':3,'min_early_attempts':3,'max_picks':4}
@@ -82,7 +186,8 @@ def select_shortlist(rows, now):
     eligible=[]
     for r in rows:
         try:
-            if (r.get('Lineup')=='Source confirmed' and utc(r['Tip UTC'])>now
+            if (r.get('Lineup')=='Source confirmed'
+                    and r.get('Availability','No injury listed') in ('No injury listed','Probable') and utc(r['Tip UTC'])>now
                     and min(r['Sample'],r['Opponent sample'])>=SHORTLIST_RULES['min_team_games']
                     and r['Starts']>=SHORTLIST_RULES['min_starts']
                     and r['Early FGA']>=SHORTLIST_RULES['min_early_attempts']
@@ -362,3 +467,4 @@ def simulate_first_basket(rows, trials=10000, seed=42):
                    'Simulated first baskets':counts[len(rows)],
                    'Simulated %':counts[len(rows)]/trials*100})
     return sorted(output, key=lambda r:(-r['Model %'],r['Player'],r['Team']))
+
